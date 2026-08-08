@@ -21,6 +21,7 @@ Two hosts, and it prints them every time it starts:
 
 | host | why |
 |---|---|
+| `raw.githubusercontent.com` | downloads your list of pages (this repo) |
 | `web.archive.org` | the archived pages — the actual work |
 | `discord.com` | sends recovered track details back |
 
@@ -46,27 +47,30 @@ That's the point of this repo.
 **The copy I send you is byte-identical to the one here.** Diff them; it should
 come back empty. If it doesn't, don't run it — tell me.
 
-## What I send you separately
-
-Three things, privately, because they shouldn't be public:
-
-| file | why it isn't in this repo |
-|---|---|
-| `chunk_XXX.txt.gz` | your page list. These are unlisted-track links belonging to other people; publishing them in a tidy bundle isn't mine to do. |
-| `webhook.txt` | the Discord address results go to. Post-only, one channel — it can't read anything. |
-| your worker id | e.g. `w07`, so I know whose results are whose. |
-
 ## Running it
 
-Put all of it in one folder:
+I'll send you one command. Make an empty folder, open a terminal in it, and paste.
+
+**Windows (PowerShell):**
 
 ```
-python sc_wayback_helper.py --worker w07
+irm https://raw.githubusercontent.com/linky-674/wayback/main/sc_wayback_helper.py -OutFile sc_wayback_helper.py; python sc_wayback_helper.py --worker w07 --chunk chunk_001 --webhook https://discord.com/api/webhooks/...
 ```
 
-Python 3.8 or newer. Ctrl+C stops it any time — it saves as it goes and resumes
-where it left off. Add `--no-send` to upload nothing and hand me the results file
-yourself instead.
+**macOS / Linux:**
+
+```
+curl -sLO https://raw.githubusercontent.com/linky-674/wayback/main/sc_wayback_helper.py && python3 sc_wayback_helper.py --worker w07 --chunk chunk_001 --webhook https://discord.com/api/webhooks/...
+```
+
+Your real command has your own worker id, your assigned chunk, and the address
+results go to. It downloads the script **to a file** rather than piping it
+straight into Python, so you can open and read it before it runs — and you
+should.
+
+Python 3.8 or newer, nothing to install. Ctrl+C stops it any time; it saves as it
+goes and resumes where it left off. Add `--no-send` to upload nothing and hand me
+the results file yourself instead.
 
 **It is slow on purpose.** About one page every 1.5 seconds, two at a time —
 roughly 1,500 an hour. Pushing harder makes archive.org throttle you and gets

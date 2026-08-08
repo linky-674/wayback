@@ -171,9 +171,12 @@ UA = {"User-Agent": "sc-archive-volunteer/1.0 (metadata recovery)",
 # Every host this program will ever contact. Printed at startup so you can check
 # the claim against what it does.
 CONTACTS = [
+    ("raw.githubusercontent.com", "downloads your list of pages"),
     ("web.archive.org", "downloads the archived pages -- the actual work"),
     ("discord.com", "sends recovered track details back"),
 ]
+
+REPO_RAW = "https://raw.githubusercontent.com/linky-674/wayback/main"
 
 WEBHOOK_BAKED = "__WEBHOOK__"
 
@@ -319,14 +322,44 @@ def send_records(recs, worker, tag, seq):
                 "%s_%s_%04d.jsonl.gz" % (worker, tag, seq), blob)
 
 
+def fetch_chunk(name, repo_raw):
+    """Download the assigned chunk from the public repo, unless it is already here."""
+    fn = name if name.endswith(".txt.gz") else (name + ".txt.gz")
+    dest = HERE / fn
+    if dest.exists():
+        return dest
+    url = repo_raw.rstrip("/") + "/chunks/" + fn
+    print("fetching your list: %s" % url)
+    req = urllib.request.Request(url, headers={"User-Agent": UA["User-Agent"]})
+    tmp = dest.with_suffix(dest.suffix + ".part")
+    with urllib.request.urlopen(req, timeout=120) as r, tmp.open("wb") as fh:
+        while True:
+            b = r.read(65536)
+            if not b:
+                break
+            fh.write(b)
+    tmp.replace(dest)
+    print("  got %s (%s bytes)\\n" % (fn, format(dest.stat().st_size, ",")))
+    return dest
+
+
 def main():
+    global WEBHOOK
     ap = argparse.ArgumentParser(description="SoundCloud archive helper")
     ap.add_argument("--worker", default="anon",
                     help="the worker id you were given, e.g. w07")
+    ap.add_argument("--chunk", default="",
+                    help="which list to work, e.g. chunk_007. Downloaded for you.")
+    ap.add_argument("--webhook", default="",
+                    help="where results go. Given to you with your worker id.")
+    ap.add_argument("--repo", default=REPO_RAW,
+                    help="where chunks are fetched from")
     ap.add_argument("--no-send", action="store_true",
                     help="work offline; keep results here and send them yourself")
     a = ap.parse_args()
     worker = a.worker
+    if a.webhook:
+        WEBHOOK = a.webhook
 
     print("This program contacts exactly these hosts, and no others:")
     for host, why in CONTACTS:
@@ -335,10 +368,19 @@ def main():
         print("    (--no-send given: nothing is uploaded, results stay in this folder)")
     print()
 
+    if a.chunk:
+        try:
+            fetch_chunk(a.chunk, a.repo)
+        except Exception as e:
+            print("Could not download %s: %s" % (a.chunk, e))
+            print("Check the name, or ask for a different chunk.")
+            return 1
+
     srcs = (sorted(HERE.glob("chunk_*.txt.gz")) + sorted(HERE.glob("chunk_*.txt"))
             + sorted(HERE.glob("slice_*.txt.gz")) + sorted(HERE.glob("slice_*.txt")))
     if not srcs:
-        print("No chunk_*.txt.gz found next to this script."); return 1
+        print("No chunk to work on. Run this with the command you were given,"
+              "\\nwhich includes --chunk."); return 1
     src = srcs[0]
     tag = src.name.split(".")[0].replace("chunk_", "").replace("slice_", "")
     out_path = HERE / ("results_%s.jsonl.gz" % tag)
@@ -547,8 +589,14 @@ def main():
     ap.add_argument("--slices", type=int, default=2)
     ap.add_argument("--per", type=int, default=15000, help="targets per volunteer")
     ap.add_argument("--out", type=Path, default=HERE / "dist_helper")
-    ap.add_argument("--source", type=Path,
-                    default=HERE / "shards_secret" / "part01.txt.zst")
+    ap.add_argument("--source", type=Path, nargs="+",
+                    default=[HERE / "shards_secret" / "part01.txt.zst",
+                             HERE / "shards_secret" / "part02.txt.zst",
+                             HERE / "shards_secret" / "part03.txt.zst"],
+                    help="target shards. part01/02/03 are disjoint; part_ws is "
+                         "NOT (it overlaps each by 20,000) so it is excluded.")
+    ap.add_argument("--all", action="store_true",
+                    help="chunk everything still undone, not just --slices worth")
     ap.add_argument("--skip-done", type=Path,
                     default=HERE / "_wbdone" / "union_done.txt",
                     help="fleet-wide done list, so volunteers get only fresh work")
@@ -616,32 +664,50 @@ def main():
         print("  ! done-list parsed to nothing -- refusing to build blind")
         return 1
 
-    rows, need = [], a.slices * a.per
-    with a.source.open("rb") as fh:
-        r = zstd.ZstdDecompressor().stream_reader(fh, read_across_frames=True)
-        for line in io.TextIOWrapper(r, encoding="utf-8", errors="replace"):
-            if not line.strip():
-                continue
-            f = line.rstrip("\n").split("\t")
-            if len(f) < 2 or f[0] in done:
-                continue
-            rows.append("%s\t%s" % (f[0], f[1]))
-            if len(rows) >= need:
-                break
-    print("carved %s fresh targets" % format(len(rows), ","))
-
-    for i in range(a.slices):
-        chunk = rows[i * a.per:(i + 1) * a.per]
-        if not chunk:
+    need = None if a.all else a.slices * a.per
+    rows, seen = [], set()
+    for src in a.source:
+        if not src.exists():
+            print("  ! missing source %s" % src)
+            continue
+        with src.open("rb") as fh:
+            r = zstd.ZstdDecompressor().stream_reader(fh, read_across_frames=True)
+            for line in io.TextIOWrapper(r, encoding="utf-8", errors="replace"):
+                if not line.strip():
+                    continue
+                f = line.rstrip("\n").split("\t")
+                if len(f) < 2 or f[0] in done or f[0] in seen:
+                    continue
+                seen.add(f[0])
+                rows.append("%s\t%s" % (f[0], f[1]))
+                if need is not None and len(rows) >= need:
+                    break
+        if need is not None and len(rows) >= need:
             break
-        p = a.out / ("chunk_%03d.txt.gz" % (i + 1))
+    print("carved %s fresh targets from %d shard(s)" % (format(len(rows), ","),
+                                                        len(a.source)))
+
+    nchunks = (len(rows) + a.per - 1) // a.per if a.all else a.slices
+    chunks_dir = a.out / "chunks"
+    chunks_dir.mkdir(parents=True, exist_ok=True)
+    made = 0
+    for i in range(nchunks):
+        part = rows[i * a.per:(i + 1) * a.per]
+        if not part:
+            break
+        p = chunks_dir / ("chunk_%03d.txt.gz" % (i + 1))
         with gzip.open(p, "wt", encoding="utf-8") as f:
-            f.write("\n".join(chunk) + "\n")
-        print("  %s  %s targets  %.1f KB"
-              % (p.name, format(len(chunk), ","), p.stat().st_size / 1024))
-    print("\nsend each volunteer: sc_wayback_helper.py + README.txt + ONE chunk")
-    print("chunks carry live secret-share tokens -- send them privately,")
-    print("never to the public repo.")
+            f.write("\n".join(part) + "\n")
+        made += 1
+        if made <= 3 or made == nchunks:
+            print("  %s  %s targets  %.1f KB"
+                  % (p.name, format(len(part), ","), p.stat().st_size / 1024))
+        elif made == 4:
+            print("  ...")
+    total = sum(p.stat().st_size for p in chunks_dir.glob("chunk_*.txt.gz"))
+    print("\n%d chunks, %.1f MB total, in %s"
+          % (made, total / 1e6, chunks_dir))
+    print("next: python make_repo.py   then   python invite.py w07 chunk_001")
     return 0
 
 

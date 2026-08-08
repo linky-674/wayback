@@ -39,9 +39,12 @@ UA = {"User-Agent": "sc-archive-volunteer/1.0 (metadata recovery)",
 # Every host this program will ever contact. Printed at startup so you can check
 # the claim against what it does.
 CONTACTS = [
+    ("raw.githubusercontent.com", "downloads your list of pages"),
     ("web.archive.org", "downloads the archived pages -- the actual work"),
     ("discord.com", "sends recovered track details back"),
 ]
+
+REPO_RAW = "https://raw.githubusercontent.com/linky-674/wayback/main"
 
 WEBHOOK_BAKED = ""
 
@@ -406,14 +409,44 @@ def send_records(recs, worker, tag, seq):
                 "%s_%s_%04d.jsonl.gz" % (worker, tag, seq), blob)
 
 
+def fetch_chunk(name, repo_raw):
+    """Download the assigned chunk from the public repo, unless it is already here."""
+    fn = name if name.endswith(".txt.gz") else (name + ".txt.gz")
+    dest = HERE / fn
+    if dest.exists():
+        return dest
+    url = repo_raw.rstrip("/") + "/chunks/" + fn
+    print("fetching your list: %s" % url)
+    req = urllib.request.Request(url, headers={"User-Agent": UA["User-Agent"]})
+    tmp = dest.with_suffix(dest.suffix + ".part")
+    with urllib.request.urlopen(req, timeout=120) as r, tmp.open("wb") as fh:
+        while True:
+            b = r.read(65536)
+            if not b:
+                break
+            fh.write(b)
+    tmp.replace(dest)
+    print("  got %s (%s bytes)\n" % (fn, format(dest.stat().st_size, ",")))
+    return dest
+
+
 def main():
+    global WEBHOOK
     ap = argparse.ArgumentParser(description="SoundCloud archive helper")
     ap.add_argument("--worker", default="anon",
                     help="the worker id you were given, e.g. w07")
+    ap.add_argument("--chunk", default="",
+                    help="which list to work, e.g. chunk_007. Downloaded for you.")
+    ap.add_argument("--webhook", default="",
+                    help="where results go. Given to you with your worker id.")
+    ap.add_argument("--repo", default=REPO_RAW,
+                    help="where chunks are fetched from")
     ap.add_argument("--no-send", action="store_true",
                     help="work offline; keep results here and send them yourself")
     a = ap.parse_args()
     worker = a.worker
+    if a.webhook:
+        WEBHOOK = a.webhook
 
     print("This program contacts exactly these hosts, and no others:")
     for host, why in CONTACTS:
@@ -422,10 +455,19 @@ def main():
         print("    (--no-send given: nothing is uploaded, results stay in this folder)")
     print()
 
+    if a.chunk:
+        try:
+            fetch_chunk(a.chunk, a.repo)
+        except Exception as e:
+            print("Could not download %s: %s" % (a.chunk, e))
+            print("Check the name, or ask for a different chunk.")
+            return 1
+
     srcs = (sorted(HERE.glob("chunk_*.txt.gz")) + sorted(HERE.glob("chunk_*.txt"))
             + sorted(HERE.glob("slice_*.txt.gz")) + sorted(HERE.glob("slice_*.txt")))
     if not srcs:
-        print("No chunk_*.txt.gz found next to this script."); return 1
+        print("No chunk to work on. Run this with the command you were given,"
+              "\nwhich includes --chunk."); return 1
     src = srcs[0]
     tag = src.name.split(".")[0].replace("chunk_", "").replace("slice_", "")
     out_path = HERE / ("results_%s.jsonl.gz" % tag)

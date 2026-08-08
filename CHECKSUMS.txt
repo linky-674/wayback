@@ -1,6 +1,6 @@
 # sha256 of every file in this repo.
 # Verify with:  sha256sum -c CHECKSUMS.txt
 
-ee3f5bb2e192f2ccac9e2e176088e1e9b7445ea9f0dc8af38bc6f71915628e2c  build/make_helper.py
-8d25a20aa5732ac188d8e16f7e9653e645233c3a47be7dda9229369a13b5229a  README.md
-3abfb3c8f2ad6f6696a0d775ef14781346c194175751c898773a1b21117a2654  sc_wayback_helper.py
+26bf28a81cabd399dd1501fdd3a99d23e1999160e80193f73f6776fbfa030a82  build/make_helper.py
+0476065cec3f17bf5d0aafb596eb1c3dfd6656036adf21d0ab4c735823917ed5  README.md
+a268c3ccb855df9b5d092ea862efcf93a6eb218a42efd05ad593163fbd221556  sc_wayback_helper.py
